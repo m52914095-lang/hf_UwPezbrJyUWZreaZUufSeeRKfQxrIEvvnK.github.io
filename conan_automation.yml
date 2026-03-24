@@ -1,0 +1,146 @@
+# GitHub Actions workflow for Detective Conan Automation
+# Automatically downloads, processes, and uploads new episodes
+# Runs weekly and can be manually triggered
+
+name: Conan Automation
+
+on:
+  # Run every Sunday at 00:00 UTC
+  schedule:
+    - cron: '0 0 * * 0'
+  
+  # Allow manual trigger
+  workflow_dispatch:
+    inputs:
+      episode_override:
+        description: 'Episode number(s) - e.g., "1194" or "1194-1200" or "1194,1195,1196"'
+        required: false
+        default: ''
+      movie_mode:
+        description: 'Treat as movie (true/false)'
+        required: false
+        default: 'false'
+      magnet_links:
+        description: 'Magnet link(s) - comma or newline separated'
+        required: false
+        default: ''
+      custom_search:
+        description: 'Custom Nyaa search query'
+        required: false
+        default: ''
+      bulk_sync:
+        description: 'Just sync existing files (no download)'
+        required: false
+        default: 'false'
+
+env:
+  # API Keys (set these in GitHub Secrets)
+  DOODSTREAM_API_KEY: ${{ secrets.DOODSTREAM_API_KEY }}
+  STREAMTAPE_API_KEY: ${{ secrets.STREAMTAPE_API_KEY }}
+  MIXDROP_API_KEY: ${{ secrets.MIXDROP_API_KEY }}
+  VIDOZA_API_KEY: ${{ secrets.VIDOZA_API_KEY }}
+  LULUSTREAM_API_KEY: ${{ secrets.LULUSTREAM_API_KEY }}
+  STREAMP2P_API_KEY: ${{ secrets.STREAMP2P_API_KEY }}
+  
+  # Episode configuration
+  EPISODE_OVERRIDE: ${{ github.event.inputs.episode_override }}
+  MOVIE_MODE: ${{ github.event.inputs.movie_mode }}
+  MAGNET_LINKS: ${{ github.event.inputs.magnet_links }}
+  CUSTOM_SEARCH: ${{ github.event.inputs.custom_search }}
+  
+  # File paths
+  HTML_FILE: index.html
+
+jobs:
+  automate:
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+      
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            ffmpeg \
+            aria2 \
+            wget \
+            curl
+      
+      - name: Install Python dependencies
+        run: |
+          pip install --upgrade pip
+          pip install requests beautifulsoup4
+          pip install pyyaml  # Optional, for config parsing
+      
+      - name: Verify dependencies
+        run: |
+          ffmpeg -version
+          aria2c --version
+          python --version
+      
+      - name: Create working directory
+        run: |
+          mkdir -p downloads
+          mkdir -p temp
+      
+      - name: Run bulk sync (if requested)
+        if: github.event.inputs.bulk_sync == 'true'
+        run: |
+          python update.py --bulk-sync
+      
+      - name: Run automation
+        if: github.event.inputs.bulk_sync != 'true'
+        run: |
+          python conan_automation_github.py
+        continue-on-error: true
+      
+      - name: Check for changes
+        id: check_changes
+        run: |
+          if git diff --quiet index.html; then
+            echo "changed=false" >> $GITHUB_OUTPUT
+          else
+            echo "changed=true" >> $GITHUB_OUTPUT
+          fi
+      
+      - name: Commit and push changes
+        if: steps.check_changes.outputs.changed == 'true'
+        run: |
+          git config user.name "GitHub Actions"
+          git config user.email "actions@github.com"
+          git add index.html
+          git commit -m "chore: auto-update video links [skip ci]"
+          git pull --rebase
+          git push
+      
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: conan-automation-logs
+          path: |
+            *.log
+            downloads/
+          retention-days: 7
+
+  # Optional: Notify on failure
+  notify-failure:
+    runs-on: ubuntu-latest
+    needs: automate
+    if: failure()
+    
+    steps:
+      - name: Notify on failure
+        run: |
+          echo "Conan automation failed!"
+          # Add your notification method here (Discord, Slack, email, etc.)
